@@ -1,0 +1,47 @@
+name: Publish APK Release Asset
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach APK asset to"
+        required: true
+        default: "v1.0.0"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  upload-apk-asset:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locate verified APK
+        id: apk
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [ -f "releases/kalip3d-${TAG}.apk" ]; then
+            echo "apk_path=releases/kalip3d-${TAG}.apk" >> "$GITHUB_OUTPUT"
+          else
+            echo "apk_path=releases/kalip3d-v1.0.0.apk" >> "$GITHUB_OUTPUT"
+          fi
+          ls -lh releases/
+
+      - name: Upload APK to GitHub Release Assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.apk.outputs.tag }}"
+          APK="${{ steps.apk.outputs.apk_path }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+          else
+            gh release create "$TAG" "$APK" \
+              --title "Kalıp 3D $TAG — Honor Magic 8 Pro & Meta Quest 3 APK" \
+              --notes "Honor Magic 8 Pro (ön 3D ToF/IR) ve Meta Quest 3 (Passthrough Camera2 + Environment Depth) için imzalı Android APK."
+          fi
