@@ -123,15 +123,16 @@ class Quest3PassthroughCapture(
 
             leftReader = ImageReader.newInstance(chosen.width, chosen.height, ImageFormat.YUV_420_888, 2).apply {
                 setOnImageAvailableListener({ r ->
-                    val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                    val img = try { r.acquireLatestImage() } catch (_: Throwable) { null } ?: return@setOnImageAvailableListener
                     try {
                         val (luma, rgb) = HonorFrontTofCapture.extractUprightLumaAndRgb(img, procW, procH, 0, false)
                         lastLeftLuma = luma
                         lastLeftRgb = rgb
                         lastStereoTsNs = img.timestamp
                         processStereoPair()
+                    } catch (_: Throwable) {
                     } finally {
-                        img.close()
+                        try { img.close() } catch (_: Throwable) {}
                     }
                 }, handler)
             }
@@ -139,13 +140,14 @@ class Quest3PassthroughCapture(
             if (rightId != null) {
                 rightReader = ImageReader.newInstance(chosen.width, chosen.height, ImageFormat.YUV_420_888, 2).apply {
                     setOnImageAvailableListener({ r ->
-                        val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                        val img = try { r.acquireLatestImage() } catch (_: Throwable) { null } ?: return@setOnImageAvailableListener
                         try {
                             val (luma, _) = HonorFrontTofCapture.extractUprightLumaAndRgb(img, procW, procH, 0, false)
                             lastRightLuma = luma
                             processStereoPair()
+                        } catch (_: Throwable) {
                         } finally {
-                            img.close()
+                            try { img.close() } catch (_: Throwable) {}
                         }
                     }, handler)
                 }

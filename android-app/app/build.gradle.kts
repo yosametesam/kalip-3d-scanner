@@ -11,8 +11,8 @@ android {
         applicationId = "com.kalip3d.scanner"
         minSdk = 29
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.1.1"
 
         testInstrumentationRunner = "android.test.InstrumentationTestRunner"
     }

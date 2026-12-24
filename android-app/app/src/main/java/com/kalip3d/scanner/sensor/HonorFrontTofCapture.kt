@@ -139,11 +139,13 @@ class HonorFrontTofCapture(
                 val depthSize = depthSizes!!.minByOrNull { abs(it.width - 240) } ?: android.util.Size(240, 180)
                 depthReader = ImageReader.newInstance(depthSize.width, depthSize.height, ImageFormat.DEPTH16, 3).apply {
                     setOnImageAvailableListener({ reader ->
-                        val img = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+                        val img = try { reader.acquireLatestImage() } catch (_: Throwable) { null } ?: return@setOnImageAvailableListener
                         try {
                             handleHardwareDepth16Image(img)
+                        } catch (_: Throwable) {
+                            // Never allow malformed sensor frame to crash capture thread
                         } finally {
-                            img.close()
+                            try { img.close() } catch (_: Throwable) {}
                         }
                     }, handler)
                 }
@@ -151,11 +153,13 @@ class HonorFrontTofCapture(
 
             rgbReader = ImageReader.newInstance(rgbSize.width, rgbSize.height, ImageFormat.YUV_420_888, 3).apply {
                 setOnImageAvailableListener({ reader ->
-                    val img = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+                    val img = try { reader.acquireLatestImage() } catch (_: Throwable) { null } ?: return@setOnImageAvailableListener
                     try {
                         handleLiveRgbImage(img)
+                    } catch (t: Throwable) {
+                        onStatusMessage("Kamera kare işleme uyarısı: ${t.javaClass.simpleName}")
                     } finally {
-                        img.close()
+                        try { img.close() } catch (_: Throwable) {}
                     }
                 }, handler)
             }
@@ -163,7 +167,11 @@ class HonorFrontTofCapture(
             manager.openCamera(chosenId, object : CameraDevice.StateCallback() {
                 override fun onOpened(device: CameraDevice) {
                     cameraDevice = device
-                    createCaptureSession(device, handler)
+                    try {
+                        createCaptureSession(device, handler)
+                    } catch (t: Throwable) {
+                        onStatusMessage("Kamera oturumu başlatılamadı: ${t.message}")
+                    }
                 }
 
                 override fun onDisconnected(device: CameraDevice) {
@@ -239,15 +247,17 @@ class HonorFrontTofCapture(
         val h = image.height
         val plane = image.planes[0]
         val buffer = plane.buffer.order(ByteOrder.LITTLE_ENDIAN)
+        val maxByteIdx = buffer.limit() - 2
+        if (maxByteIdx < 0) return
         val raw = ShortArray(w * h)
         for (y in 0 until h) {
             val rowStart = y * plane.rowStride
             for (x in 0 until w) {
-                raw[y * w + x] = buffer.getShort(rowStart + x * plane.pixelStride)
+                val off = (rowStart + x * plane.pixelStride).coerceIn(0, maxByteIdx)
+                raw[y * w + x] = buffer.getShort(off)
             }
         }
         val decoded = DepthFrameProcessor.decodeDepth16Samples(raw, 0.14f, 1.40f)
-        // Resample hardware depth into working procW x procH grid
         val dResampled = FloatArray(procW * procH)
         val cResampled = FloatArray(procW * procH)
         for (y in 0 until procH) {
@@ -303,7 +313,6 @@ class HonorFrontTofCapture(
                 val imuAngleDeg = Math.toDegrees(kotlin.math.acos(cosAngle.toDouble())).toFloat()
                 val frameDiff = VisualInertialDepthEstimator.meanFrameDifference(prevLuma, luma)
 
-                // Trigger a real multi-view depth keyframe whenever camera rotates >= 2.2° OR object rotates/moves in view
                 if (imuAngleDeg >= 2.2f || frameDiff >= 4.2f) {
                     val estBaseline = if (imuAngleDeg >= 2.2f) {
                         (0.42f * sin(Math.toRadians(imuAngleDeg.toDouble()).toFloat())).coerceIn(0.018f, 0.075f)
@@ -323,7 +332,6 @@ class HonorFrontTofCapture(
                     )
 
                     if (motionDepth.validForegroundRatio > 0.02f) {
-                        // Use real IMU orbit pose if phone moved, or real optical-flow turntable pose if object rotated in hand!
                         val framePose = if (imuAngleDeg >= 2.2f) {
                             imuPose
                         } else {
@@ -359,7 +367,6 @@ class HonorFrontTofCapture(
             }
         }
 
-        // Emit live camera viewfinder + depth heatmap at ~14 fps for smooth UI responsiveness
         val nowMs = System.currentTimeMillis()
         if (nowMs - lastPreviewEmitMs >= 72L) {
             lastPreviewEmitMs = nowMs
@@ -402,7 +409,8 @@ class HonorFrontTofCapture(
 
     companion object {
         /**
-         * Samples YUV_420_888 into a compact upright (portrait-corrected) luma + RGB buffer.
+         * Samples YUV_420_888 into a compact upright (portrait-corrected) luma + RGB buffer
+         * using independent bounds-checked Y, U, and V plane strides/limits (safe on Qualcomm/Honor NV12/NV21 HALs).
          */
         fun extractUprightLumaAndRgb(
             image: Image,
@@ -420,6 +428,17 @@ class HonorFrontTofCapture(
             val uBuf = uPlane.buffer
             val vBuf = vPlane.buffer
 
+            val yMax = (yBuf.limit() - 1).coerceAtLeast(0)
+            val uMax = (uBuf.limit() - 1).coerceAtLeast(0)
+            val vMax = (vBuf.limit() - 1).coerceAtLeast(0)
+
+            val yRowStride = yPlane.rowStride
+            val yPixStride = yPlane.pixelStride
+            val uRowStride = uPlane.rowStride
+            val uPixStride = uPlane.pixelStride
+            val vRowStride = vPlane.rowStride
+            val vPixStride = vPlane.pixelStride
+
             val luma = ByteArray(outW * outH)
             val rgb = IntArray(outW * outH)
 
@@ -429,7 +448,6 @@ class HonorFrontTofCapture(
                     val uRaw = ox.toFloat() / outW.toFloat()
                     val uNorm = if (mirrorHorizontal) (1f - uRaw) else uRaw
 
-                    // Map upright screen coordinates (uNorm, vNorm) back into sensor coordinates
                     val sxF: Float
                     val syF: Float
                     when (sensorOrientation) {
@@ -454,11 +472,14 @@ class HonorFrontTofCapture(
                     val sx = sxF.toInt().coerceIn(0, srcW - 1)
                     val sy = syF.toInt().coerceIn(0, srcH - 1)
 
-                    val yByte = yBuf.get(sy * yPlane.rowStride + sx * yPlane.pixelStride)
+                    val yOff = (sy * yRowStride + sx * yPixStride).coerceIn(0, yMax)
+                    val uOff = ((sy / 2) * uRowStride + (sx / 2) * uPixStride).coerceIn(0, uMax)
+                    val vOff = ((sy / 2) * vRowStride + (sx / 2) * vPixStride).coerceIn(0, vMax)
+
+                    val yByte = yBuf.get(yOff)
                     val yVal = yByte.toInt() and 0xFF
-                    val uvOff = (sy / 2) * uPlane.rowStride + (sx / 2) * uPlane.pixelStride
-                    val uVal = (uBuf.get(uvOff).toInt() and 0xFF) - 128
-                    val vVal = (vBuf.get(uvOff).toInt() and 0xFF) - 128
+                    val uVal = (uBuf.get(uOff).toInt() and 0xFF) - 128
+                    val vVal = (vBuf.get(vOff).toInt() and 0xFF) - 128
 
                     val r = (yVal + 1.370705f * vVal).toInt().coerceIn(0, 255)
                     val g = (yVal - 0.337633f * uVal - 0.698001f * vVal).toInt().coerceIn(0, 255)

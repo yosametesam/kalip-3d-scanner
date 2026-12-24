@@ -102,6 +102,7 @@ class ScanSessionController(
 
     private val busyIntegrating = AtomicBoolean(false)
 
+    @Synchronized
     fun startLivePreview(): Boolean {
         if (hardwareLive) return true
         val started = when (hardwareConfig.profile) {
@@ -144,12 +145,14 @@ class ScanSessionController(
         return started
     }
 
+    @Synchronized
     fun selectCamera(cameraId: String): Boolean {
         selectedCameraId = cameraId
         pauseCamera()
         return startLivePreview()
     }
 
+    @Synchronized
     fun pauseCamera() {
         honorCapture?.stop(); honorCapture = null
         questCapture?.stop(); questCapture = null

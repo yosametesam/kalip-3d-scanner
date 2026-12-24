@@ -35,8 +35,8 @@ echo "[3/7] Linking manifest, resources, and bundled studio assets..."
   --java "$WORK_DIR/gen" \
   --min-sdk-version 29 \
   --target-sdk-version 35 \
-  --version-code 2 \
-  --version-name "1.1.0" \
+  --version-code 3 \
+  --version-name "1.1.1" \
   -o "$WORK_DIR/base.apk" \
   "$WORK_DIR/res-compiled/res.zip"
 
@@ -70,14 +70,18 @@ with zipfile.ZipFile('$WORK_DIR/unsigned.apk', 'a', zipfile.ZIP_DEFLATED) as zf:
 ")
 "$BUILD_TOOLS/zipalign" -f -p 4 "$WORK_DIR/unsigned.apk" "$WORK_DIR/aligned.apk"
 
-echo "[7/7] Signing APK with debug key (v2+v3) and verifying signature..."
-KEYSTORE="$WORK_DIR/debug.keystore"
-keytool -genkeypair -v \
-  -keystore "$KEYSTORE" \
-  -storepass android -keypass android \
-  -alias androiddebugkey \
-  -keyalg RSA -keysize 2048 -validity 10000 \
-  -dname "CN=Kalip3D Debug,O=Kalip3D,C=TR" >/dev/null 2>&1
+echo "[7/7] Signing APK with persistent debug key (v2+v3) and verifying signature..."
+KEYSTORE_DIR="$SCRIPT_DIR/.keystore"
+mkdir -p "$KEYSTORE_DIR"
+KEYSTORE="$KEYSTORE_DIR/kalip3d-debug.keystore"
+if [ ! -f "$KEYSTORE" ]; then
+  keytool -genkeypair -v \
+    -keystore "$KEYSTORE" \
+    -storepass android -keypass android \
+    -alias androiddebugkey \
+    -keyalg RSA -keysize 2048 -validity 10000 \
+    -dname "CN=Kalip3D Debug,O=Kalip3D,C=TR" >/dev/null 2>&1
+fi
 
 FINAL_APK="$OUT_APK_DIR/kalip3d-debug.apk"
 "$BUILD_TOOLS/apksigner" sign \
