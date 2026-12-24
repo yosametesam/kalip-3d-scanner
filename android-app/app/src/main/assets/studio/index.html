@@ -32,7 +32,7 @@
         <h1 class="brand-title">Kalıp 3D</h1>
       </div>
 
-      <div class="device-switcher" role="group" aria-label="Hedef cihaz sensör profili">
+      <div class="device-switcher" id="deviceSwitcher" role="group" aria-label="Hedef cihaz sensör profili">
         <button type="button" class="device-tab" id="profileHonorBtn" data-profile="HONOR_MAGIC_8_PRO_FRONT_TOF" aria-pressed="true">
           Honor Magic 8 Pro
         </button>
@@ -79,8 +79,12 @@
       <div class="rail-spacer"></div>
     </nav>
 
-    <!-- Primary 3D WebGL 2.0 Stage -->
+    <!-- Primary 3D WebGL 2.0 & Live Camera Stage -->
     <main class="viewport-stage">
+      <!-- Real hardware live camera viewfinder (shown on Android during IDLE / SCANNING) -->
+      <canvas id="cameraFeedCanvas" class="camera-feed-canvas" hidden aria-label="Canlı donanım kamera görüntüsü"></canvas>
+
+      <!-- Real WebGL 2.0 3D Point Cloud & Reconstructed Mesh Renderer -->
       <canvas id="viewportCanvas" class="viewport-canvas" tabindex="0" aria-label="3D tarama önizleme alanı, döndürmek için sürükleyin veya ok tuşlarını kullanın"></canvas>
 
       <div class="stage-hud-top">
@@ -107,13 +111,14 @@
           <canvas id="depthPipCanvas" class="depth-pip-canvas"></canvas>
           <div class="depth-pip-caption">
             <span id="pipSensorLabel">3D ToF IR</span>
-            <span class="depth-pip-dist" id="pipDistance">40.0 cm</span>
+            <span class="depth-pip-dist" id="pipDistance">0.0 cm</span>
           </div>
         </aside>
       </div>
 
       <div class="stage-hud-bottom">
         <div class="shading-bar" role="group" aria-label="Görünüm modu">
+          <button type="button" class="shading-btn" id="cameraViewToggleBtn" data-shade="camera" aria-pressed="false" hidden data-i18n="shadeCamera">Kamera</button>
           <button type="button" class="shading-btn" data-shade="mesh" aria-pressed="true" data-i18n="shadeMesh">Yüzey</button>
           <button type="button" class="shading-btn" data-shade="depth" aria-pressed="false" data-i18n="shadeDepth">Derinlik</button>
           <button type="button" class="shading-btn" data-shade="wireframe" aria-pressed="false" data-i18n="shadeWire">Tel kafes</button>
@@ -178,7 +183,13 @@
         </div>
       </section>
 
-      <!-- Section 2: Reference Subject (Calibration Lab Mode) -->
+      <!-- Section 2: Native Hardware Camera Selector (shown on real Android devices) -->
+      <section class="inspector-section inspector-collapsible" id="nativeCameraSection" hidden data-section="sensor">
+        <h2 class="section-heading" data-i18n="headingCameraSelect">Donanım kamerası seçimi</h2>
+        <div class="camera-list" id="nativeCameraList" role="group" aria-label="Cihaz kameraları"></div>
+      </section>
+
+      <!-- Section 2B: Calibration Subject (shown ONLY in browser without hardware camera) -->
       <section class="inspector-section inspector-collapsible" id="calibrationSection" data-section="scan">
         <h2 class="section-heading" data-i18n="headingSubject">Kalibrasyon nesnesi</h2>
         <div class="subject-pills" role="group" aria-label="Test kalibrasyon nesnesi">
@@ -211,9 +222,12 @@
         </div>
       </section>
 
-      <!-- Section 4: 3D Export -->
+      <!-- Section 4: 3D Export (Public Downloads/Kalip3D & Movies/Kalip3D) -->
       <section class="inspector-section inspector-collapsible" data-section="export">
         <h2 class="section-heading" data-i18n="headingExport">3D model dışa aktar</h2>
+        <p class="section-desc" id="exportLocationNote" data-i18n="exportLocationHint">
+          Modeller Downloads/Kalip3D, videolar Movies/Kalip3D klasörüne kaydedilir.
+        </p>
         <div class="export-grid">
           <button type="button" class="export-btn" data-export="glb" disabled>
             <span class="export-fmt">GLB 2.0</span>
@@ -233,7 +247,10 @@
           </button>
         </div>
         <button type="button" class="btn-secondary" id="recordTurntableBtn" disabled data-i18n="actionTurntableVideo">
-          360° döner video kaydet (WebM)
+          360° döner video kaydet (MP4 / WebM)
+        </button>
+        <button type="button" class="btn-secondary" id="shareExportBtn" hidden data-i18n="actionShareExport">
+          Son dışa aktarımı paylaş
         </button>
       </section>
 

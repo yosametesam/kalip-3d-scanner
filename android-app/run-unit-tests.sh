@@ -39,4 +39,5 @@ java -cp "$OUT_DIR/test-classes:$TEST_CP" org.junit.runner.JUnitCore \
   com.kalip3d.scanner.DepthFrameProcessorTest \
   com.kalip3d.scanner.StereoDepthEstimatorTest \
   com.kalip3d.scanner.ReconstructionPipelineTest \
-  com.kalip3d.scanner.MeshExportersTest
+  com.kalip3d.scanner.MeshExportersTest \
+  com.kalip3d.scanner.VisualInertialDepthEstimatorTest

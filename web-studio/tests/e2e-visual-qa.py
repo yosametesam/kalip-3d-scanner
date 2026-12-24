@@ -147,6 +147,99 @@ def run_qa():
 
             mob_page.screenshot(path=str(SHOTS_DIR / "04-honor-mobile-412x915.png"))
             mob_ctx.close()
+
+            # 5. Native Android Honor Magic 8 Pro Bridge Contract Verification (ZERO mock data, live camera, MP4 video)
+            native_ctx = browser.new_context(viewport={"width": 412, "height": 915}, device_scale_factor=2, is_mobile=True, has_touch=True)
+            native_page = native_ctx.new_page()
+            native_page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+            native_page.on("pageerror", lambda e: page_errors.append(str(e)))
+            native_page.add_init_script("""
+                window.__nativeCalls = { scans: 0, exports: [], videoFrames: 0, videoFinished: false, sysTheme: [] };
+                window.NativeDepthBridge = {
+                    getDeviceProfileJson: () => JSON.stringify({
+                        profileId: "HONOR_MAGIC_8_PRO_FRONT_TOF",
+                        displayNameTr: "Honor Magic 8 Pro",
+                        displayNameEn: "Honor Magic 8 Pro",
+                        primarySensorTr: "Ön Kızılötesi 3D ToF / Biyometri Sensörü + 50MP Ön RGB",
+                        primarySensorEn: "Front Infrared 3D ToF + 50MP Front RGB",
+                        optimalRangeMinMm: 180,
+                        optimalRangeMaxMm: 850,
+                        isXrHeadset: false,
+                        supportsRawDepth16: true,
+                        supportsIrMonochrome: true,
+                        supportsQuestStereoPassthrough: false,
+                        activeCameraId: "1",
+                        diagnosticSummaryTr: "Honor Magic 8 Pro ön kamera (ID: 1) canlı.",
+                        cameras: [
+                            { id: "1", facing: "front", depth16: false, irMono: false, metaPassthrough: false, physicalIds: ["4"] },
+                            { id: "4", facing: "front", depth16: true, irMono: true, metaPassthrough: false, physicalIds: [] },
+                            { id: "0", facing: "back", depth16: false, irMono: false, metaPassthrough: false, physicalIds: [] }
+                        ]
+                    }),
+                    setSystemBarTheme: (isLight) => { window.__nativeCalls.sysTheme.push(isLight); },
+                    setQualityPreset: () => {},
+                    selectCamera: () => true,
+                    startHardwareScan: () => { window.__nativeCalls.scans++; return true; },
+                    stopAndReconstruct: () => {},
+                    resetScan: () => {},
+                    requestCameraPermissions: () => {},
+                    getLivePointCloudBase64: () => "",
+                    getReconstructedMeshBase64: () => {
+                        // Valid 4-vertex, 4-triangle binary mesh matching ScanSessionController format
+                        const buf = new ArrayBuffer(32 + 4*12*3 + 12*4);
+                        const dv = new DataView(buf);
+                        dv.setUint32(0, 4, true); dv.setUint32(4, 12, true);
+                        dv.setFloat32(8, -0.05, true); dv.setFloat32(12, -0.05, true); dv.setFloat32(16, -0.05, true);
+                        dv.setFloat32(20, 0.05, true); dv.setFloat32(24, 0.08, true); dv.setFloat32(28, 0.05, true);
+                        const pos = new Float32Array(buf, 32, 12);
+                        pos.set([0,0.08,0, -0.05,-0.05,0.05, 0.05,-0.05,0.05, 0,-0.05,-0.05]);
+                        const norm = new Float32Array(buf, 32 + 48, 12);
+                        norm.set([0,1,0, -0.6,-0.6,0.6, 0.6,-0.6,0.6, 0,-0.6,-0.8]);
+                        const col = new Float32Array(buf, 32 + 96, 12);
+                        col.set([0.8,0.5,0.3, 0.8,0.5,0.3, 0.8,0.5,0.3, 0.8,0.5,0.3]);
+                        const idx = new Uint32Array(buf, 32 + 144, 12);
+                        idx.set([0,1,2, 0,2,3, 0,3,1, 1,3,2]);
+                        let s = ""; const u8 = new Uint8Array(buf);
+                        for (let i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]);
+                        return btoa(s);
+                    },
+                    exportNativeMesh: (fmt) => {
+                        window.__nativeCalls.exports.push(fmt);
+                        return JSON.stringify({ ok: true, path: "Downloads/Kalip3D/kalip3d_balanced." + fmt, bytes: 18432 });
+                    },
+                    startNativeVideo: () => true,
+                    pushNativeVideoFrame: () => { window.__nativeCalls.videoFrames++; return true; },
+                    finishNativeVideo: (name) => {
+                        window.__nativeCalls.videoFinished = true;
+                        return JSON.stringify({ ok: true, path: "Movies/Kalip3D/" + name, bytes: 145000 });
+                    },
+                    shareLastExport: () => true
+                };
+            """)
+            native_page.goto(url, wait_until="networkidle")
+            native_page.wait_for_timeout(350)
+
+            # Assert ZERO mock calibration vase in Android native mode!
+            assert native_page.locator("#calibrationSection").is_hidden(), "Calibration mock section must be hidden on Android!"
+            assert not native_page.locator("#cameraFeedCanvas").is_hidden(), "Live camera canvas must be active on Android!"
+            assert native_page.locator("#nativeCameraList .camera-chip").count() == 3, "Discovered hardware camera buttons missing!"
+
+            # Trigger native mesh ready -> verify binary decode + GLB MediaStore export + 60-frame native MP4 video!
+            native_page.evaluate("window.onNativeMeshReady()")
+            native_page.wait_for_timeout(200)
+            native_page.click('button[data-export="glb"]')
+            native_page.wait_for_timeout(150)
+            assert "Downloads/Kalip3D/" in native_page.locator("#statusHost").inner_text()
+            assert not native_page.locator("#shareExportBtn").is_hidden(), "Share button should unlock after export!"
+
+            native_page.click("#recordTurntableBtn")
+            native_page.wait_for_function("window.__nativeCalls.videoFinished === true", timeout=15000)
+            vframes = native_page.evaluate("window.__nativeCalls.videoFrames")
+            assert vframes == 60, f"Expected 60 native MP4 turntable frames, got {vframes}"
+            assert "Movies/Kalip3D/" in native_page.locator("#statusHost").inner_text()
+            print(f"[QA] Native Android bridge verified: 0 mock data, 3 cameras, Downloads/Kalip3D GLB, Movies/Kalip3D 60-frame MP4!")
+            native_ctx.close()
+
             browser.close()
 
     finally:

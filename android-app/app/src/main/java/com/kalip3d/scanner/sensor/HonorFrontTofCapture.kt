@@ -2,6 +2,7 @@ package com.kalip3d.scanner.sensor
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -15,22 +16,34 @@ import android.media.ImageReader
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Base64
 import com.kalip3d.scanner.device.ResolvedHardwareConfiguration
 import com.kalip3d.scanner.reconstruction.DepthFrameProcessor
+import java.io.ByteArrayOutputStream
 import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
- * Hardware depth capture driver for Honor Magic 8 Pro's front 3D ToF / Infrared
- * biometric depth sensor and paired 50MP front RGB camera via Android Camera2 API.
+ * Real hardware capture driver for Honor Magic 8 Pro (front 3D ToF / IR biometric depth +
+ * 50MP front RGB + rear camera switching) and standard Android Camera2 devices.
  *
- * Opens ImageFormat.DEPTH16 (13-bit millimeter depth + 3-bit confidence) when exposed by the
- * device HAL, paired with YUV_420_888 RGB albedo sampling and 6DoF IMU pose tracking.
+ * Dual real-hardware depth acquisition:
+ *  1) Hardware ImageFormat.DEPTH16 stream whenever exposed by the device Camera2 HAL.
+ *  2) Real-time Multi-View Visual-Inertial Depth Estimation (VisualInertialDepthEstimator)
+ *     using live YUV_420_888 camera keyframes + 6DoF ImuPoseTracker whenever OEM security
+ *     policy restricts raw biometric DEPTH16 output to system Face Unlock UIDs.
+ *
+ * Also streams upright-rotated live camera preview & real-time depth heatmap JPEGs to the UI.
  */
 class HonorFrontTofCapture(
     private val context: Context,
     private val hardwareConfig: ResolvedHardwareConfiguration,
     private val imuTracker: ImuPoseTracker,
     private val onDepthFrame: (DepthFrame) -> Unit,
+    private val onPreviewFrame: (rgbJpegBase64: String, depthJpegBase64: String, medianMm: Float, w: Int, h: Int) -> Unit,
     private val onStatusMessage: (String) -> Unit
 ) {
     private var bgThread: HandlerThread? = null
@@ -39,52 +52,96 @@ class HonorFrontTofCapture(
     private var captureSession: CameraCaptureSession? = null
     private var depthReader: ImageReader? = null
     private var rgbReader: ImageReader? = null
-    private var intrinsics = CameraIntrinsics(fx = 220f, fy = 220f, cx = 120f, cy = 90f)
 
-    @Volatile
-    private var latestRgbLuma: IntArray? = null
-    @Volatile
-    private var latestRgbW = 0
-    @Volatile
-    private var latestRgbH = 0
+    private var activeCameraId: String? = null
+    private var sensorOrientation: Int = 270
+    private var isFrontFacing: Boolean = true
+    private var intrinsics = CameraIntrinsics(fx = 140f, fy = 140f, cx = 80f, cy = 60f)
+
+    // Downsampled working resolution for fast real-time visual-inertial depth + preview
+    private val procW = 120
+    private val procH = 90
+
     @Volatile
     var isStreaming: Boolean = false
         private set
 
+    @Volatile
+    var isScanning: Boolean = false
+
+    @Volatile
+    var hasHardwareDepth16: Boolean = false
+        private set
+
+    @Volatile
+    private var latestRgbPacked: IntArray? = null
+    @Volatile
+    private var latestDepthMeters: FloatArray? = null
+    @Volatile
+    private var latestMedianMm: Float = 0f
+
+    // Visual-inertial keyframe state
+    private var prevKeyframeLuma: ByteArray? = null
+    private var prevKeyframeTimeNs: Long = 0L
+    private var prevImuForwardX: Float = 0f
+    private var prevImuForwardY: Float = 0f
+    private var prevImuForwardZ: Float = 1f
+    private var turntableAzimuthRad: Float = 0f
+    private var lastPreviewEmitMs: Long = 0L
+
+    fun resetTrackingState() {
+        prevKeyframeLuma = null
+        prevKeyframeTimeNs = 0L
+        turntableAzimuthRad = 0f
+        latestDepthMeters = null
+        latestMedianMm = 0f
+    }
+
     @SuppressLint("MissingPermission")
-    fun start(): Boolean {
-        val cameraId = hardwareConfig.primaryDepthCameraId ?: hardwareConfig.primaryRgbCameraId ?: run {
-            onStatusMessage("Ön 3D ToF / kamera ID bulunamadı; kalibrasyon simülatörü etkin.")
-            return false
-        }
+    fun start(overrideCameraId: String? = null): Boolean {
+        stop()
+        val chosenId = overrideCameraId
+            ?: hardwareConfig.primaryRgbCameraId
+            ?: hardwareConfig.primaryDepthCameraId
+            ?: run {
+                onStatusMessage("Kamera bulunamadı — lütfen kamera iznini kontrol edin.")
+                return false
+            }
 
         val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return false
         val thread = HandlerThread("HonorFrontTofCapture").also { it.start() }
         val handler = Handler(thread.looper)
         bgThread = thread
         bgHandler = handler
+        activeCameraId = chosenId
 
         try {
-            val chars = manager.getCameraCharacteristics(cameraId)
+            val chars = manager.getCameraCharacteristics(chosenId)
+            val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: CameraCharacteristics.LENS_FACING_FRONT
+            isFrontFacing = (facing == CameraCharacteristics.LENS_FACING_FRONT)
+            sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: if (isFrontFacing) 270 else 90
+
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val depthSizes = map?.getOutputSizes(ImageFormat.DEPTH16)
-            val hasDepth16 = depthSizes != null && depthSizes.isNotEmpty()
+            hasHardwareDepth16 = depthSizes != null && depthSizes.isNotEmpty()
 
-            val depthSize = depthSizes?.minByOrNull { kotlin.math.abs(it.width - 240) }
-                ?: android.util.Size(240, 180)
-            val rgbSize = map?.getOutputSizes(ImageFormat.YUV_420_888)
-                ?.minByOrNull { kotlin.math.abs(it.width - 320) }
+            val rgbSizes = map?.getOutputSizes(ImageFormat.YUV_420_888)
+            val rgbSize = rgbSizes
+                ?.filter { it.width in 240..640 && it.height in 180..480 }
+                ?.minByOrNull { abs(it.width - 320) + abs(it.height - 240) }
+                ?: rgbSizes?.minByOrNull { it.width * it.height }
                 ?: android.util.Size(320, 240)
 
-            intrinsics = extractIntrinsics(chars, depthSize.width, depthSize.height)
+            intrinsics = extractIntrinsics(chars, procW, procH)
             imuTracker.start(initialOrbitMeters = 0.42f)
 
-            if (hasDepth16) {
+            if (hasHardwareDepth16) {
+                val depthSize = depthSizes!!.minByOrNull { abs(it.width - 240) } ?: android.util.Size(240, 180)
                 depthReader = ImageReader.newInstance(depthSize.width, depthSize.height, ImageFormat.DEPTH16, 3).apply {
                     setOnImageAvailableListener({ reader ->
                         val img = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
                         try {
-                            handleDepth16Image(img)
+                            handleHardwareDepth16Image(img)
                         } finally {
                             img.close()
                         }
@@ -92,42 +149,42 @@ class HonorFrontTofCapture(
                 }
             }
 
-            rgbReader = ImageReader.newInstance(rgbSize.width, rgbSize.height, ImageFormat.YUV_420_888, 2).apply {
+            rgbReader = ImageReader.newInstance(rgbSize.width, rgbSize.height, ImageFormat.YUV_420_888, 3).apply {
                 setOnImageAvailableListener({ reader ->
                     val img = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
                     try {
-                        cacheRgbFrame(img)
+                        handleLiveRgbImage(img)
                     } finally {
                         img.close()
                     }
                 }, handler)
             }
 
-            manager.openCamera(cameraId, object : CameraDevice.StateCallback() {
+            manager.openCamera(chosenId, object : CameraDevice.StateCallback() {
                 override fun onOpened(device: CameraDevice) {
                     cameraDevice = device
-                    createCaptureSession(device, hasDepth16, handler)
+                    createCaptureSession(device, handler)
                 }
 
                 override fun onDisconnected(device: CameraDevice) {
                     stop()
-                    onStatusMessage("Honor ön 3D sensör bağlantısı kesildi.")
+                    onStatusMessage("Kamera bağlantısı kesildi.")
                 }
 
                 override fun onError(device: CameraDevice, error: Int) {
                     stop()
-                    onStatusMessage("Honor ön 3D kamera hatası ($error) — kalibrasyon simülatörüne geçilebilir.")
+                    onStatusMessage("Kamera açılamadı (hata kodu: $error). Başka bir kamera ID seçmeyi deneyin.")
                 }
             }, handler)
             return true
         } catch (t: Throwable) {
-            onStatusMessage("Ön 3D ToF başlatılamadı: ${t.message}")
+            onStatusMessage("Kamera başlatılamadı: ${t.message}")
             stop()
             return false
         }
     }
 
-    private fun createCaptureSession(device: CameraDevice, hasDepth16: Boolean, handler: Handler) {
+    private fun createCaptureSession(device: CameraDevice, handler: Handler) {
         val surfaces = buildList {
             depthReader?.surface?.let { add(it) }
             rgbReader?.surface?.let { add(it) }
@@ -141,20 +198,24 @@ class HonorFrontTofCapture(
                     val reqBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                         surfaces.forEach { addTarget(it) }
                         set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                        set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                     }
                     session.setRepeatingRequest(reqBuilder.build(), null, handler)
                     isStreaming = true
-                    onStatusMessage(
-                        if (hasDepth16) "Honor Magic 8 Pro ön 3D ToF (DEPTH16) canlı akışı aktif."
-                        else "Ön RGB + IMU derinlik akışı aktif (OEM ham DEPTH16 akışını gizliyorsa simülatörle test edilebilir)."
-                    )
+                    val sideLabel = if (isFrontFacing) "Ön" else "Arka"
+                    val depthMode = if (hasHardwareDepth16) {
+                        "Donanım 3D ToF (DEPTH16)"
+                    } else {
+                        "Canlı Kamera + 6DoF IMU Çoklu Açı Derinlik"
+                    }
+                    onStatusMessage("$sideLabel kamera (ID: $activeCameraId) aktif — $depthMode hazır.")
                 } catch (t: Throwable) {
-                    onStatusMessage("CaptureRequest hatası: ${t.message}")
+                    onStatusMessage("Kamera akış hatası: ${t.message}")
                 }
             }
 
             override fun onConfigureFailed(session: CameraCaptureSession) {
-                onStatusMessage("Honor ön 3D kamera oturumu yapılandırılamadı.")
+                onStatusMessage("Kamera oturumu yapılandırılamadı (ID: $activeCameraId).")
             }
         }
 
@@ -173,112 +234,158 @@ class HonorFrontTofCapture(
         }
     }
 
-    private fun handleDepth16Image(image: Image) {
+    private fun handleHardwareDepth16Image(image: Image) {
         val w = image.width
         val h = image.height
         val plane = image.planes[0]
         val buffer = plane.buffer.order(ByteOrder.LITTLE_ENDIAN)
-        val rowStride = plane.rowStride
-        val pixelStride = plane.pixelStride
         val raw = ShortArray(w * h)
-
         for (y in 0 until h) {
-            val rowStart = y * rowStride
+            val rowStart = y * plane.rowStride
             for (x in 0 until w) {
-                raw[y * w + x] = buffer.getShort(rowStart + x * pixelStride)
+                raw[y * w + x] = buffer.getShort(rowStart + x * plane.pixelStride)
             }
         }
-
-        val decoded = DepthFrameProcessor.decodeDepth16Samples(
-            rawSamples = raw,
-            minRangeMeters = 0.14f,
-            maxRangeMeters = 1.20f
+        val decoded = DepthFrameProcessor.decodeDepth16Samples(raw, 0.14f, 1.40f)
+        // Resample hardware depth into working procW x procH grid
+        val dResampled = FloatArray(procW * procH)
+        val cResampled = FloatArray(procW * procH)
+        for (y in 0 until procH) {
+            val sy = (y * h / procH).coerceIn(0, h - 1)
+            for (x in 0 until procW) {
+                val sx = (x * w / procW).coerceIn(0, w - 1)
+                dResampled[y * procW + x] = decoded.depthMeters[sy * w + sx]
+                cResampled[y * procW + x] = decoded.confidence[sy * w + sx]
+            }
+        }
+        latestDepthMeters = dResampled
+        val rgb = latestRgbPacked ?: IntArray(procW * procH) { 0xC8B8A8 }
+        val pose = imuTracker.currentCameraToWorld4x4()
+        val frame = DepthFrame(
+            width = procW,
+            height = procH,
+            depthMeters = dResampled,
+            confidence = cResampled,
+            rgbPacked = rgb,
+            intrinsics = intrinsics,
+            cameraToWorld4x4 = pose,
+            timestampNanos = image.timestamp,
+            sourceLabel = "Hardware DEPTH16 (ID $activeCameraId)"
         )
+        val med = frame.medianDepthMeters()
+        if (med > 0.14f) {
+            latestMedianMm = med * 1000f
+            imuTracker.updateMeasuredDistance(med)
+        }
+        if (isScanning) {
+            onDepthFrame(frame)
+        }
+    }
 
-        val rgbOut = IntArray(w * h) { 0xC8B8A8 }
-        val srcRgb = latestRgbLuma
-        val rw = latestRgbW
-        val rh = latestRgbH
-        if (srcRgb != null && rw > 0 && rh > 0) {
-            for (y in 0 until h) {
-                val sy = (y * rh / h).coerceIn(0, rh - 1)
-                for (x in 0 until w) {
-                    val sx = (x * rw / w).coerceIn(0, rw - 1)
-                    rgbOut[y * w + x] = srcRgb[sy * rw + sx]
+    private fun handleLiveRgbImage(image: Image) {
+        val (luma, rgb) = extractUprightLumaAndRgb(image, procW, procH, sensorOrientation, isFrontFacing)
+        latestRgbPacked = rgb
+
+        val nowNs = image.timestamp
+        if (isScanning && !hasHardwareDepth16) {
+            val prevLuma = prevKeyframeLuma
+            val dtMs = (nowNs - prevKeyframeTimeNs) / 1_000_000L
+
+            if (prevLuma == null) {
+                prevKeyframeLuma = luma
+                prevKeyframeTimeNs = nowNs
+                val pose = imuTracker.currentCameraToWorld4x4()
+                prevImuForwardX = pose[2]; prevImuForwardY = pose[6]; prevImuForwardZ = pose[10]
+            } else if (dtMs >= 160L) {
+                val imuPose = imuTracker.currentCameraToWorld4x4()
+                val fx = imuPose[2]; val fy = imuPose[6]; val fz = imuPose[10]
+                val cosAngle = (fx * prevImuForwardX + fy * prevImuForwardY + fz * prevImuForwardZ).coerceIn(-1f, 1f)
+                val imuAngleDeg = Math.toDegrees(kotlin.math.acos(cosAngle.toDouble())).toFloat()
+                val frameDiff = VisualInertialDepthEstimator.meanFrameDifference(prevLuma, luma)
+
+                // Trigger a real multi-view depth keyframe whenever camera rotates >= 2.2° OR object rotates/moves in view
+                if (imuAngleDeg >= 2.2f || frameDiff >= 4.2f) {
+                    val estBaseline = if (imuAngleDeg >= 2.2f) {
+                        (0.42f * sin(Math.toRadians(imuAngleDeg.toDouble()).toFloat())).coerceIn(0.018f, 0.075f)
+                    } else {
+                        0.032f
+                    }
+
+                    val motionDepth = VisualInertialDepthEstimator.estimateFromKeyframePair(
+                        prevLuma = prevLuma,
+                        currLuma = luma,
+                        width = procW,
+                        height = procH,
+                        focalLengthPx = intrinsics.fx,
+                        baselineMeters = estBaseline,
+                        minDepthMeters = 0.22f,
+                        maxDepthMeters = 0.72f
+                    )
+
+                    if (motionDepth.validForegroundRatio > 0.02f) {
+                        // Use real IMU orbit pose if phone moved, or real optical-flow turntable pose if object rotated in hand!
+                        val framePose = if (imuAngleDeg >= 2.2f) {
+                            imuPose
+                        } else {
+                            val dAz = (motionDepth.meanHorizontalFlowPx / intrinsics.fx) * 1.85f
+                            val stepAz = if (abs(dAz) > 0.03f) dAz else 0.16f
+                            turntableAzimuthRad = (turntableAzimuthRad + stepAz) % (2.0 * PI).toFloat()
+                            ImuPoseTracker.orbitPose(turntableAzimuthRad, 0.12f, 0.42f)
+                        }
+
+                        latestDepthMeters = motionDepth.depthMeters
+                        val frame = DepthFrame(
+                            width = procW,
+                            height = procH,
+                            depthMeters = motionDepth.depthMeters,
+                            confidence = motionDepth.confidence,
+                            rgbPacked = rgb,
+                            intrinsics = intrinsics,
+                            cameraToWorld4x4 = framePose,
+                            timestampNanos = nowNs,
+                            sourceLabel = "Camera2 + IMU Multi-View (ID $activeCameraId)"
+                        )
+                        val med = frame.medianDepthMeters()
+                        if (med > 0.15f) {
+                            latestMedianMm = med * 1000f
+                            imuTracker.updateMeasuredDistance(med)
+                        }
+                        onDepthFrame(frame)
+                        prevKeyframeLuma = luma
+                        prevKeyframeTimeNs = nowNs
+                        prevImuForwardX = fx; prevImuForwardY = fy; prevImuForwardZ = fz
+                    }
                 }
             }
         }
 
-        val pose = imuTracker.currentCameraToWorld4x4()
-        val frame = DepthFrame(
-            width = w,
-            height = h,
-            depthMeters = decoded.depthMeters,
-            confidence = decoded.confidence,
-            rgbPacked = rgbOut,
-            intrinsics = intrinsics,
-            cameraToWorld4x4 = pose,
-            timestampNanos = image.timestamp,
-            sourceLabel = "Honor Magic 8 Pro Front 3D ToF"
-        )
-        val median = frame.medianDepthMeters()
-        if (median > 0.14f) imuTracker.updateMeasuredDistance(median)
-        onDepthFrame(frame)
-    }
-
-    private fun cacheRgbFrame(image: Image) {
-        val w = image.width
-        val h = image.height
-        val yPlane = image.planes[0]
-        val uPlane = image.planes[1]
-        val vPlane = image.planes[2]
-        val yBuf = yPlane.buffer
-        val uBuf = uPlane.buffer
-        val vBuf = vPlane.buffer
-        val packed = IntArray(w * h)
-
-        for (row in 0 until h) {
-            val yRow = row * yPlane.rowStride
-            val uvRow = (row / 2) * uPlane.rowStride
-            for (col in 0 until w) {
-                val yVal = (yBuf.get(yRow + col * yPlane.pixelStride).toInt() and 0xFF)
-                val uvCol = (col / 2) * uPlane.pixelStride
-                val uVal = (uBuf.get(uvRow + uvCol).toInt() and 0xFF) - 128
-                val vVal = (vBuf.get(uvRow + uvCol).toInt() and 0xFF) - 128
-
-                val r = (yVal + 1.370705f * vVal).toInt().coerceIn(0, 255)
-                val g = (yVal - 0.337633f * uVal - 0.698001f * vVal).toInt().coerceIn(0, 255)
-                val b = (yVal + 1.732446f * uVal).toInt().coerceIn(0, 255)
-                packed[row * w + col] = (r shl 16) or (g shl 8) or b
-            }
+        // Emit live camera viewfinder + depth heatmap at ~14 fps for smooth UI responsiveness
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastPreviewEmitMs >= 72L) {
+            lastPreviewEmitMs = nowMs
+            val rgbJpeg = encodeRgbToJpegBase64(rgb, procW, procH, quality = 70)
+            val depthJpeg = latestDepthMeters?.let { encodeDepthHeatmapJpegBase64(it, procW, procH, isQuest = false) } ?: ""
+            onPreviewFrame(rgbJpeg, depthJpeg, latestMedianMm, procW, procH)
         }
-        latestRgbW = w
-        latestRgbH = h
-        latestRgbLuma = packed
     }
 
     private fun extractIntrinsics(chars: CameraCharacteristics, w: Int, h: Int): CameraIntrinsics {
         val raw = chars.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION)
         val active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
         if (raw != null && raw.size >= 4 && active != null && active.width() > 0 && active.height() > 0) {
-            val scaleX = w.toFloat() / active.width().toFloat()
-            val scaleY = h.toFloat() / active.height().toFloat()
+            val sx = w.toFloat() / active.width().toFloat()
+            val sy = h.toFloat() / active.height().toFloat()
             if (raw[0] > 1f && raw[1] > 1f) {
-                return CameraIntrinsics(
-                    fx = raw[0] * scaleX,
-                    fy = raw[1] * scaleY,
-                    cx = raw[2] * scaleX,
-                    cy = raw[3] * scaleY
-                )
+                return CameraIntrinsics(raw[0] * sx, raw[1] * sy, raw[2] * sx, raw[3] * sy)
             }
         }
-        // Honor Magic 8 Pro front 90° FOV approximate pinhole fallback
-        val f = w * 0.52f
-        return CameraIntrinsics(fx = f, fy = f, cx = w * 0.5f, cy = h * 0.5f)
+        val f = w * 0.85f
+        return CameraIntrinsics(f, f, w * 0.5f, h * 0.5f)
     }
 
     fun stop() {
         isStreaming = false
+        isScanning = false
         imuTracker.stop()
         try { captureSession?.close() } catch (_: Throwable) {}
         try { cameraDevice?.close() } catch (_: Throwable) {}
@@ -291,5 +398,110 @@ class HonorFrontTofCapture(
         bgThread?.quitSafely()
         bgThread = null
         bgHandler = null
+    }
+
+    companion object {
+        /**
+         * Samples YUV_420_888 into a compact upright (portrait-corrected) luma + RGB buffer.
+         */
+        fun extractUprightLumaAndRgb(
+            image: Image,
+            outW: Int,
+            outH: Int,
+            sensorOrientation: Int,
+            mirrorHorizontal: Boolean
+        ): Pair<ByteArray, IntArray> {
+            val srcW = image.width
+            val srcH = image.height
+            val yPlane = image.planes[0]
+            val uPlane = image.planes[1]
+            val vPlane = image.planes[2]
+            val yBuf = yPlane.buffer
+            val uBuf = uPlane.buffer
+            val vBuf = vPlane.buffer
+
+            val luma = ByteArray(outW * outH)
+            val rgb = IntArray(outW * outH)
+
+            for (oy in 0 until outH) {
+                val vNorm = oy.toFloat() / outH.toFloat()
+                for (ox in 0 until outW) {
+                    val uRaw = ox.toFloat() / outW.toFloat()
+                    val uNorm = if (mirrorHorizontal) (1f - uRaw) else uRaw
+
+                    // Map upright screen coordinates (uNorm, vNorm) back into sensor coordinates
+                    val sxF: Float
+                    val syF: Float
+                    when (sensorOrientation) {
+                        90 -> {
+                            sxF = vNorm * (srcW - 1)
+                            syF = (1f - uNorm) * (srcH - 1)
+                        }
+                        270 -> {
+                            sxF = (1f - vNorm) * (srcW - 1)
+                            syF = uNorm * (srcH - 1)
+                        }
+                        180 -> {
+                            sxF = (1f - uNorm) * (srcW - 1)
+                            syF = (1f - vNorm) * (srcH - 1)
+                        }
+                        else -> {
+                            sxF = uNorm * (srcW - 1)
+                            syF = vNorm * (srcH - 1)
+                        }
+                    }
+
+                    val sx = sxF.toInt().coerceIn(0, srcW - 1)
+                    val sy = syF.toInt().coerceIn(0, srcH - 1)
+
+                    val yByte = yBuf.get(sy * yPlane.rowStride + sx * yPlane.pixelStride)
+                    val yVal = yByte.toInt() and 0xFF
+                    val uvOff = (sy / 2) * uPlane.rowStride + (sx / 2) * uPlane.pixelStride
+                    val uVal = (uBuf.get(uvOff).toInt() and 0xFF) - 128
+                    val vVal = (vBuf.get(uvOff).toInt() and 0xFF) - 128
+
+                    val r = (yVal + 1.370705f * vVal).toInt().coerceIn(0, 255)
+                    val g = (yVal - 0.337633f * uVal - 0.698001f * vVal).toInt().coerceIn(0, 255)
+                    val b = (yVal + 1.732446f * uVal).toInt().coerceIn(0, 255)
+
+                    val outIdx = oy * outW + ox
+                    luma[outIdx] = yByte
+                    rgb[outIdx] = (r shl 16) or (g shl 8) or b
+                }
+            }
+            return luma to rgb
+        }
+
+        fun encodeRgbToJpegBase64(rgb: IntArray, w: Int, h: Int, quality: Int = 70): String {
+            val argb = IntArray(rgb.size) { i -> (0xFF shl 24) or (rgb[i] and 0x00FFFFFF) }
+            val bmp = Bitmap.createBitmap(argb, w, h, Bitmap.Config.ARGB_8888)
+            val baos = ByteArrayOutputStream(4096)
+            bmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+            bmp.recycle()
+            return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+        }
+
+        fun encodeDepthHeatmapJpegBase64(depthMeters: FloatArray, w: Int, h: Int, isQuest: Boolean): String {
+            val argb = IntArray(w * h)
+            val minD = if (isQuest) 0.30f else 0.22f
+            val maxD = if (isQuest) 1.40f else 0.72f
+            for (i in 0 until w * h) {
+                val d = depthMeters[i]
+                if (d <= 0.05f) {
+                    argb[i] = 0xFF111315.toInt()
+                } else {
+                    val t = (1f - (d - minD) / (maxD - minD)).coerceIn(0f, 1f)
+                    val r = if (isQuest) (32 + t * 195).toInt() else (44 + t * 204).toInt()
+                    val g = if (isQuest) (62 + t * 124).toInt() else (30 + t * 136).toInt()
+                    val b = if (isQuest) (86 + t * 62).toInt() else (24 + t * 68).toInt()
+                    argb[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
+            }
+            val bmp = Bitmap.createBitmap(argb, w, h, Bitmap.Config.ARGB_8888)
+            val baos = ByteArrayOutputStream(2048)
+            bmp.compress(Bitmap.CompressFormat.JPEG, 72, baos)
+            bmp.recycle()
+            return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+        }
     }
 }

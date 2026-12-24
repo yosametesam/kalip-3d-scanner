@@ -35,8 +35,8 @@ echo "[3/7] Linking manifest, resources, and bundled studio assets..."
   --java "$WORK_DIR/gen" \
   --min-sdk-version 29 \
   --target-sdk-version 35 \
-  --version-code 1 \
-  --version-name "1.0.0" \
+  --version-code 2 \
+  --version-name "1.1.0" \
   -o "$WORK_DIR/base.apk" \
   "$WORK_DIR/res-compiled/res.zip"
 
@@ -70,7 +70,7 @@ with zipfile.ZipFile('$WORK_DIR/unsigned.apk', 'a', zipfile.ZIP_DEFLATED) as zf:
 ")
 "$BUILD_TOOLS/zipalign" -f -p 4 "$WORK_DIR/unsigned.apk" "$WORK_DIR/aligned.apk"
 
-echo "[7/7] Signing APK with debug key and verifying signature..."
+echo "[7/7] Signing APK with debug key (v2+v3) and verifying signature..."
 KEYSTORE="$WORK_DIR/debug.keystore"
 keytool -genkeypair -v \
   -keystore "$KEYSTORE" \
@@ -85,9 +85,12 @@ FINAL_APK="$OUT_APK_DIR/kalip3d-debug.apk"
   --ks-pass pass:android \
   --key-pass pass:android \
   --ks-key-alias androiddebugkey \
+  --min-sdk-version 24 \
+  --v2-signing-enabled true \
+  --v3-signing-enabled true \
   --out "$FINAL_APK" \
   "$WORK_DIR/aligned.apk"
 
-"$BUILD_TOOLS/apksigner" verify --verbose "$FINAL_APK"
+"$BUILD_TOOLS/apksigner" verify --min-sdk-version 24 --verbose "$FINAL_APK"
 ls -lh "$FINAL_APK"
 echo "APK build succeeded: $FINAL_APK"

@@ -84,5 +84,6 @@ data class ResolvedHardwareConfiguration(
     val supportsOpenXrEnvironmentDepth: Boolean,
     val requiredRuntimePermissions: List<String>,
     val diagnosticSummaryTr: String,
-    val diagnosticSummaryEn: String
+    val diagnosticSummaryEn: String,
+    val discoveredCameras: List<CameraSensorDescriptor> = emptyList()
 )

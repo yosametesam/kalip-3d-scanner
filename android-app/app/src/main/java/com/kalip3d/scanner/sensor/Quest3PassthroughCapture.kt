@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import com.kalip3d.scanner.device.ResolvedHardwareConfiguration
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
@@ -23,14 +24,15 @@ import kotlin.math.sqrt
  * (Android Camera2 with horizonos.permission.HEADSET_CAMERA + com.meta.extra_metadata.*)
  * and an OpenXR XR_META_environment_depth ingestion adapter.
  *
- * Captures synchronized Left & Right forward-facing stereo RGB frames, computes exact baseline
- * from LENS_POSE_TRANSLATION extrinsics, and triangulates metric depth maps via StereoDepthEstimator.
+ * Streams live Passthrough RGB + Stereo Depth heatmap previews to the studio and integrates
+ * metric stereo depth frames into TsdfVolume when scanning is active.
  */
 class Quest3PassthroughCapture(
     private val context: Context,
     private val hardwareConfig: ResolvedHardwareConfiguration,
     private val imuTracker: ImuPoseTracker,
     private val onDepthFrame: (DepthFrame) -> Unit,
+    private val onPreviewFrame: (rgbJpegBase64: String, depthJpegBase64: String, medianMm: Float, w: Int, h: Int) -> Unit,
     private val onStatusMessage: (String) -> Unit
 ) {
     private var bgThread: HandlerThread? = null
@@ -42,10 +44,10 @@ class Quest3PassthroughCapture(
     private var leftReader: ImageReader? = null
     private var rightReader: ImageReader? = null
 
-    private var captureW = 320
-    private var captureH = 240
-    private var baselineMeters = 0.064f // Quest 3 stereo RGB baseline (~64 mm)
-    private var intrinsics = CameraIntrinsics(fx = 230f, fy = 230f, cx = 160f, cy = 120f)
+    private val procW = 160
+    private val procH = 120
+    private var baselineMeters = 0.064f
+    private var intrinsics = CameraIntrinsics(fx = 120f, fy = 120f, cx = 80f, cy = 60f)
 
     @Volatile
     private var lastLeftLuma: ByteArray? = null
@@ -56,14 +58,13 @@ class Quest3PassthroughCapture(
     @Volatile
     private var lastStereoTsNs: Long = 0L
     @Volatile
+    private var lastPreviewMs: Long = 0L
+    @Volatile
     var isStreaming: Boolean = false
         private set
+    @Volatile
+    var isScanning: Boolean = false
 
-    /**
-     * Optional OpenXR XR_META_environment_depth injection hook.
-     * When running inside a full Horizon OS OpenXR spatial session, native C++/JNI code can push
-     * linear metric depth swapchain frames directly here, bypassing stereo block matching.
-     */
     fun ingestOpenXrEnvironmentDepth(
         width: Int,
         height: Int,
@@ -75,23 +76,26 @@ class Quest3PassthroughCapture(
         val n = width * height
         val conf = FloatArray(n) { i -> if (depthMeters[i] in 0.25f..3.5f) 0.92f else 0f }
         val rgb = lastLeftRgb?.takeIf { it.size == n } ?: IntArray(n) { 0xB8C2CC }
-        onDepthFrame(
-            DepthFrame(
-                width = width,
-                height = height,
-                depthMeters = depthMeters,
-                confidence = conf,
-                rgbPacked = rgb,
-                intrinsics = xrIntrinsics,
-                cameraToWorld4x4 = hmdPose4x4,
-                timestampNanos = timestampNanos,
-                sourceLabel = "Meta Quest 3 XR_META_environment_depth"
+        if (isScanning) {
+            onDepthFrame(
+                DepthFrame(
+                    width = width,
+                    height = height,
+                    depthMeters = depthMeters,
+                    confidence = conf,
+                    rgbPacked = rgb,
+                    intrinsics = xrIntrinsics,
+                    cameraToWorld4x4 = hmdPose4x4,
+                    timestampNanos = timestampNanos,
+                    sourceLabel = "Meta Quest 3 XR_META_environment_depth"
+                )
             )
-        )
+        }
     }
 
     @SuppressLint("MissingPermission")
     fun start(): Boolean {
+        stop()
         val leftId = hardwareConfig.primaryDepthCameraId ?: run {
             onStatusMessage("Meta Quest 3 passthrough kamera ID bulunamadı.")
             return false
@@ -110,24 +114,22 @@ class Quest3PassthroughCapture(
 
             val map = leftChars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val chosen = map?.getOutputSizes(ImageFormat.YUV_420_888)
-                ?.minByOrNull { kotlin.math.abs(it.width - 320) }
+                ?.minByOrNull { abs(it.width - 320) }
                 ?: android.util.Size(320, 240)
-            captureW = chosen.width
-            captureH = chosen.height
 
-            intrinsics = resolveIntrinsics(leftChars, captureW, captureH)
+            intrinsics = resolveIntrinsics(leftChars, procW, procH)
             baselineMeters = resolveStereoBaseline(leftChars, rightChars)
             imuTracker.start(initialOrbitMeters = 0.65f)
 
-            leftReader = ImageReader.newInstance(captureW, captureH, ImageFormat.YUV_420_888, 2).apply {
+            leftReader = ImageReader.newInstance(chosen.width, chosen.height, ImageFormat.YUV_420_888, 2).apply {
                 setOnImageAvailableListener({ r ->
                     val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
                     try {
-                        val (luma, rgb) = extractLumaAndRgb(img)
+                        val (luma, rgb) = HonorFrontTofCapture.extractUprightLumaAndRgb(img, procW, procH, 0, false)
                         lastLeftLuma = luma
                         lastLeftRgb = rgb
                         lastStereoTsNs = img.timestamp
-                        tryEmitStereoDepth()
+                        processStereoPair()
                     } finally {
                         img.close()
                     }
@@ -135,12 +137,13 @@ class Quest3PassthroughCapture(
             }
 
             if (rightId != null) {
-                rightReader = ImageReader.newInstance(captureW, captureH, ImageFormat.YUV_420_888, 2).apply {
+                rightReader = ImageReader.newInstance(chosen.width, chosen.height, ImageFormat.YUV_420_888, 2).apply {
                     setOnImageAvailableListener({ r ->
                         val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
                         try {
-                            lastRightLuma = extractLumaOnly(img)
-                            tryEmitStereoDepth()
+                            val (luma, _) = HonorFrontTofCapture.extractUprightLumaAndRgb(img, procW, procH, 0, false)
+                            lastRightLuma = luma
+                            processStereoPair()
                         } finally {
                             img.close()
                         }
@@ -176,7 +179,6 @@ class Quest3PassthroughCapture(
                     }
                 }, handler)
             }
-
             return true
         } catch (t: Throwable) {
             onStatusMessage("Meta Quest 3 Passthrough API başlatılamadı: ${t.message}")
@@ -218,80 +220,56 @@ class Quest3PassthroughCapture(
         }
     }
 
-    private fun tryEmitStereoDepth() {
+    private fun processStereoPair() {
         val left = lastLeftLuma ?: return
-        val right = lastRightLuma ?: return
         val rgb = lastLeftRgb ?: return
-        if (left.size != captureW * captureH || right.size != captureW * captureH) return
+        val right = lastRightLuma
+        var depthArr: FloatArray? = null
+        var medianMm = 0f
 
-        val stereo = StereoDepthEstimator.estimateMetricDepth(
-            leftLuma = left,
-            rightLuma = right,
-            width = captureW,
-            height = captureH,
-            focalLengthPx = intrinsics.fx,
-            baselineMeters = baselineMeters,
-            minDisparity = 4,
-            maxDisparity = 52,
-            windowRadius = 2,
-            minDepthMeters = 0.25f,
-            maxDepthMeters = 2.60f
-        )
-
-        val pose = imuTracker.currentCameraToWorld4x4()
-        val frame = DepthFrame(
-            width = captureW,
-            height = captureH,
-            depthMeters = stereo.depthMeters,
-            confidence = stereo.confidence,
-            rgbPacked = rgb,
-            intrinsics = intrinsics,
-            cameraToWorld4x4 = pose,
-            timestampNanos = lastStereoTsNs,
-            sourceLabel = "Meta Quest 3 Stereo Passthrough"
-        )
-        val median = frame.medianDepthMeters()
-        if (median > 0.25f) imuTracker.updateMeasuredDistance(median)
-        onDepthFrame(frame)
-    }
-
-    private fun extractLumaOnly(image: Image): ByteArray {
-        val w = image.width; val h = image.height
-        val yPlane = image.planes[0]
-        val buf = yPlane.buffer
-        val out = ByteArray(w * h)
-        for (row in 0 until h) {
-            val rowStart = row * yPlane.rowStride
-            for (col in 0 until w) {
-                out[row * w + col] = buf.get(rowStart + col * yPlane.pixelStride)
+        if (right != null && left.size == procW * procH && right.size == procW * procH) {
+            val stereo = StereoDepthEstimator.estimateMetricDepth(
+                leftLuma = left,
+                rightLuma = right,
+                width = procW,
+                height = procH,
+                focalLengthPx = intrinsics.fx,
+                baselineMeters = baselineMeters,
+                minDisparity = 3,
+                maxDisparity = 32,
+                windowRadius = 2,
+                minDepthMeters = 0.25f,
+                maxDepthMeters = 2.60f
+            )
+            depthArr = stereo.depthMeters
+            val frame = DepthFrame(
+                width = procW,
+                height = procH,
+                depthMeters = stereo.depthMeters,
+                confidence = stereo.confidence,
+                rgbPacked = rgb,
+                intrinsics = intrinsics,
+                cameraToWorld4x4 = imuTracker.currentCameraToWorld4x4(),
+                timestampNanos = lastStereoTsNs,
+                sourceLabel = "Meta Quest 3 Stereo Passthrough"
+            )
+            val med = frame.medianDepthMeters()
+            if (med > 0.25f) {
+                medianMm = med * 1000f
+                imuTracker.updateMeasuredDistance(med)
+            }
+            if (isScanning) {
+                onDepthFrame(frame)
             }
         }
-        return out
-    }
 
-    private fun extractLumaAndRgb(image: Image): Pair<ByteArray, IntArray> {
-        val w = image.width; val h = image.height
-        val yPlane = image.planes[0]; val uPlane = image.planes[1]; val vPlane = image.planes[2]
-        val yBuf = yPlane.buffer; val uBuf = uPlane.buffer; val vBuf = vPlane.buffer
-        val luma = ByteArray(w * h)
-        val rgb = IntArray(w * h)
-        for (row in 0 until h) {
-            val yRow = row * yPlane.rowStride
-            val uvRow = (row / 2) * uPlane.rowStride
-            for (col in 0 until w) {
-                val yByte = yBuf.get(yRow + col * yPlane.pixelStride)
-                val yVal = yByte.toInt() and 0xFF
-                luma[row * w + col] = yByte
-                val uvCol = (col / 2) * uPlane.pixelStride
-                val uVal = (uBuf.get(uvRow + uvCol).toInt() and 0xFF) - 128
-                val vVal = (vBuf.get(uvRow + uvCol).toInt() and 0xFF) - 128
-                val r = (yVal + 1.370705f * vVal).toInt().coerceIn(0, 255)
-                val g = (yVal - 0.337633f * uVal - 0.698001f * vVal).toInt().coerceIn(0, 255)
-                val b = (yVal + 1.732446f * uVal).toInt().coerceIn(0, 255)
-                rgb[row * w + col] = (r shl 16) or (g shl 8) or b
-            }
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastPreviewMs >= 75L) {
+            lastPreviewMs = nowMs
+            val rgbJpeg = HonorFrontTofCapture.encodeRgbToJpegBase64(rgb, procW, procH, 70)
+            val depthJpeg = depthArr?.let { HonorFrontTofCapture.encodeDepthHeatmapJpegBase64(it, procW, procH, isQuest = true) } ?: ""
+            onPreviewFrame(rgbJpeg, depthJpeg, medianMm, procW, procH)
         }
-        return luma to rgb
     }
 
     private fun resolveStereoBaseline(left: CameraCharacteristics, right: CameraCharacteristics?): Float {
@@ -299,10 +277,7 @@ class Quest3PassthroughCapture(
             val tl = left.get(CameraCharacteristics.LENS_POSE_TRANSLATION)
             val tr = right.get(CameraCharacteristics.LENS_POSE_TRANSLATION)
             if (tl != null && tr != null && tl.size >= 3 && tr.size >= 3) {
-                val dx = tr[0] - tl[0]
-                val dy = tr[1] - tl[1]
-                val dz = tr[2] - tl[2]
-                val dist = sqrt(dx * dx + dy * dy + dz * dz)
+                val dist = sqrt((tr[0] - tl[0]) * (tr[0] - tl[0]) + (tr[1] - tl[1]) * (tr[1] - tl[1]) + (tr[2] - tl[2]) * (tr[2] - tl[2]))
                 if (dist in 0.03f..0.15f) return dist
             }
         }
@@ -325,6 +300,7 @@ class Quest3PassthroughCapture(
 
     fun stop() {
         isStreaming = false
+        isScanning = false
         imuTracker.stop()
         try { leftSession?.close() } catch (_: Throwable) {}
         try { rightSession?.close() } catch (_: Throwable) {}

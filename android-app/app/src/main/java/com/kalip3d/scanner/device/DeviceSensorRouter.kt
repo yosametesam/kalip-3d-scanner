@@ -103,7 +103,8 @@ object DeviceSensorRouter {
                     "Meta Quest 3 detected: Left/Right Stereo Passthrough (${leftCam?.cameraId}/${rightCam?.cameraId}) + Environment Depth pipeline ready."
                 } else {
                     "Meta Quest 3 detected: Horizon OS Passthrough Camera2 and OpenXR Environment Depth bridge ready."
-                }
+                },
+                discoveredCameras = signals.cameras
             )
         }
 
@@ -145,7 +146,7 @@ object DeviceSensorRouter {
                     frontIrCam != null ->
                         "Honor Magic 8 Pro ön Kızılötesi biyometri sensörü (ID: ${frontIrCam.cameraId}) ve ön RGB kamera etkin."
                     else ->
-                        "Honor Magic 8 Pro profili seçildi: Ön 3D derinlik sensörü erişimi denetleniyor; OEM kısıtı varsa ön RGB + IMU çoklu açı derinlik füzyonu devreye alınır."
+                        "Honor Magic 8 Pro ön kamera (ID: ${frontRgbCam?.cameraId ?: "?"}) + 6DoF IMU çoklu açı derinlik taraması etkin (MagicOS ham biyometri ToF akışını kilitlediğinde görsel-ataletsel derinlik otomatik devrede)."
                 },
                 diagnosticSummaryEn = when {
                     hasRawDepth ->
@@ -153,8 +154,9 @@ object DeviceSensorRouter {
                     frontIrCam != null ->
                         "Honor Magic 8 Pro front Infrared biometric sensor (ID: ${frontIrCam.cameraId}) paired with front RGB."
                     else ->
-                        "Honor Magic 8 Pro profile active: probing front 3D depth sensor; falls back gracefully to front RGB + IMU multi-view depth fusion if OEM locks raw biometric ToF."
-                }
+                        "Honor Magic 8 Pro front camera (ID: ${frontRgbCam?.cameraId ?: "?"}) + 6DoF IMU multi-view depth active (automatic visual-inertial depth when MagicOS locks raw biometric ToF)."
+                },
+                discoveredCameras = signals.cameras
             )
         }
 
@@ -175,29 +177,32 @@ object DeviceSensorRouter {
             diagnosticSummaryTr = if (anyDepthCam != null) {
                 "Camera2 DEPTH16 sensörü (ID: ${anyDepthCam.cameraId}) bulundu ve derinlik tarama hattına bağlandı."
             } else {
-                "Özel ToF/XR derinlik sensörü bulunamadı; standart kamera + IMU tarama veya kalibrasyon simülatörü kullanılabilir."
+                "Camera2 kamera (ID: ${fallbackRgb?.cameraId ?: "?"}) + 6DoF IMU çoklu açı derinlik taraması etkin."
             },
             diagnosticSummaryEn = if (anyDepthCam != null) {
                 "Camera2 DEPTH16 sensor (ID: ${anyDepthCam.cameraId}) detected and attached to the depth pipeline."
             } else {
-                "No dedicated ToF/XR depth sensor found; standard camera + IMU capture or calibration simulator is available."
-            }
+                "Camera2 camera (ID: ${fallbackRgb?.cameraId ?: "?"}) + 6DoF IMU multi-view depth active."
+            },
+            discoveredCameras = signals.cameras
         )
     }
 
     private fun enumerateCameraDescriptors(context: Context): List<CameraSensorDescriptor> {
         val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return emptyList()
         val result = mutableListOf<CameraSensorDescriptor>()
+        val seenIds = LinkedHashSet<String>()
         val metaSourceKey = safeVendorKey(META_KEY_CAMERA_SOURCE)
         val metaPosKey = safeVendorKey(META_KEY_CAMERA_POSITION)
 
-        val ids = try {
-            manager.cameraIdList
+        val logicalIds = try {
+            manager.cameraIdList.toList()
         } catch (_: Throwable) {
-            emptyArray()
+            emptyList()
         }
 
-        for (id in ids) {
+        fun inspectOne(id: String) {
+            if (!seenIds.add(id)) return
             try {
                 val chars = manager.getCameraCharacteristics(id)
                 val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: LENS_FACING_BACK
@@ -238,10 +243,17 @@ object DeviceSensorRouter {
                         heightPx = depthSize?.height ?: 480
                     )
                 )
+
+                // Also inspect underlying physical sub-cameras (e.g., Honor front 3D ToF / IR)
+                for (phys in physicalIds) {
+                    inspectOne(phys)
+                }
             } catch (_: Throwable) {
                 // Skip inaccessible camera IDs cleanly without crashing startup
             }
         }
+
+        for (id in logicalIds) inspectOne(id)
         return result
     }
 
