@@ -1,0 +1,72 @@
+{
+  "$schema": "https://www.designtokens.org/tr/2025.10/",
+  "color": {
+    "slate": {
+      "50":  { "$value": "#F4F5F6", "$type": "color" },
+      "100": { "$value": "#EAECEF", "$type": "color" },
+      "200": { "$value": "#D5D9DF", "$type": "color" },
+      "300": { "$value": "#B3BBC5", "$type": "color" },
+      "400": { "$value": "#8893A0", "$type": "color" },
+      "500": { "$value": "#65707E", "$type": "color" },
+      "600": { "$value": "#4B5460", "$type": "color" },
+      "700": { "$value": "#2E343D", "$type": "color" },
+      "800": { "$value": "#21252B", "$type": "color" },
+      "850": { "$value": "#181B1F", "$type": "color" },
+      "900": { "$value": "#111315", "$type": "color" },
+      "950": { "$value": "#0C0E10", "$type": "color" }
+    },
+    "bone": {
+      "50":  { "$value": "#FFFFFF", "$type": "color" },
+      "100": { "$value": "#ECEFF2", "$type": "color" },
+      "200": { "$value": "#C9D0D8", "$type": "color" }
+    },
+    "copper": {
+      "100": { "$value": "#F8ECE3", "$type": "color" },
+      "200": { "$value": "#EFCFB8", "$type": "color" },
+      "400": { "$value": "#E58B47", "$type": "color" },
+      "500": { "$value": "#C8641F", "$type": "color" },
+      "600": { "$value": "#A94E12", "$type": "color" },
+      "900": { "$value": "#2E2016", "$type": "color" }
+    },
+    "signal": {
+      "emerald": { "$value": "#4BB582", "$type": "color" },
+      "emeraldDark": { "$value": "#1E6B45", "$type": "color" },
+      "amber": { "$value": "#DBA13B", "$type": "color" },
+      "amberDark": { "$value": "#8B5E0B", "$type": "color" },
+      "crimson": { "$value": "#E26363", "$type": "color" },
+      "crimsonDark": { "$value": "#B3261E", "$type": "color" }
+    }
+  },
+  "font": {
+    "sans": {
+      "$value": "\"IBM Plex Sans\", \"Roboto\", system-ui, -apple-system, sans-serif",
+      "$type": "fontFamily"
+    },
+    "mono": {
+      "$value": "\"IBM Plex Mono\", \"Roboto Mono\", ui-monospace, SFMono-Regular, monospace",
+      "$type": "fontFamily"
+    }
+  },
+  "spacing": {
+    "1": { "$value": "4px", "$type": "dimension" },
+    "2": { "$value": "8px", "$type": "dimension" },
+    "3": { "$value": "12px", "$type": "dimension" },
+    "4": { "$value": "16px", "$type": "dimension" },
+    "5": { "$value": "20px", "$type": "dimension" },
+    "6": { "$value": "24px", "$type": "dimension" },
+    "8": { "$value": "32px", "$type": "dimension" }
+  },
+  "radius": {
+    "sm": { "$value": "6px", "$type": "dimension" },
+    "md": { "$value": "10px", "$type": "dimension" },
+    "lg": { "$value": "14px", "$type": "dimension" },
+    "sheet": { "$value": "24px", "$type": "dimension" }
+  },
+  "motion": {
+    "easeOut": { "$value": "cubic-bezier(0.23, 1, 0.32, 1)", "$type": "cubicBezier" },
+    "easeInOut": { "$value": "cubic-bezier(0.77, 0, 0.175, 1)", "$type": "cubicBezier" },
+    "durationFast": { "$value": "140ms", "$type": "duration" },
+    "durationMedium": { "$value": "220ms", "$type": "duration" },
+    "durationSheet": { "$value": "300ms", "$type": "duration" }
+  }
+}

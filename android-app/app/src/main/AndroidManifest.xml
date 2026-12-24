@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.kalip3d.scanner">
+
+    <!-- Standard Android Camera2 permission (Honor Magic 8 Pro front 3D ToF/IR + 50MP RGB) -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- Official Meta Horizon OS v74+ Passthrough Camera API permission (Meta Quest 3 / 3S) -->
+    <uses-permission android:name="horizonos.permission.HEADSET_CAMERA" />
+
+    <!-- Optional Meta Quest Scene / Environment Depth permission -->
+    <uses-permission android:name="com.oculus.permission.USE_SCENE" />
+
+    <!-- Hardware features declared optional so a single APK installs on both Honor Magic 8 Pro and Meta Quest 3 -->
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.front" android:required="false" />
+    <uses-feature android:name="android.hardware.camera2.any" android:required="false" />
+    <uses-feature android:name="android.hardware.sensor.gyroscope" android:required="false" />
+    <uses-feature android:name="com.oculus.feature.PASSTHROUGH" android:required="false" />
+    <uses-feature android:name="android.hardware.vr.headtracking" android:required="false" android:version="1" />
+
+    <application
+        android:allowBackup="true"
+        android:enableOnBackInvokedCallback="true"
+        android:hardwareAccelerated="true"
+        android:icon="@drawable/ic_launcher_foreground"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Kalip3D">
+
+        <!-- Declare Meta Quest 3 / 3S Horizon OS device support alongside standard Android phones -->
+        <meta-data android:name="com.oculus.supportedDevices" android:value="quest3|quest3s" />
+        <meta-data android:name="com.oculus.vr.focusaware" android:value="true" />
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:screenOrientation="unspecified">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

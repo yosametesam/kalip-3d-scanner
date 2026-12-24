@@ -1,0 +1,19 @@
+{
+  "name": "kalip3d-turntable-video",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Remotion 360-degree 3D scan turntable showcase composition for Kalip 3D exports",
+  "scripts": {
+    "dev": "remotion studio src/index.ts",
+    "render": "remotion render src/index.ts Kalip3DTurntable out/turntable.mp4"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "remotion": "^4.0.240"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "typescript": "^5.6.3"
+  }
+}

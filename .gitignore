@@ -1,0 +1,13 @@
+# Build outputs & temporary QA artifacts
+android-app/build/
+android-app/app/build/
+android-app/.gradle/
+android-app/local.properties
+*.iml
+.idea/
+.DS_Store
+.qa-screenshots/
+node_modules/
+turntable-video/out/
+__pycache__/
+*.pyc

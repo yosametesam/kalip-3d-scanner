@@ -1,0 +1,35 @@
+name: Kalip 3D CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  android-engine-and-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Compile design tokens
+        run: python3 tokens/compile_tokens.py
+      - name: Run Android Kotlin unit tests (Gradle)
+        working-directory: android-app
+        run: gradle testDebugUnitTest --no-daemon
+      - name: Assemble Android Debug APK (Honor Magic 8 Pro & Meta Quest 3)
+        working-directory: android-app
+        run: gradle assembleDebug --no-daemon
+
+  web-studio-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run 3D TSDF reconstruction & exporter tests
+        run: node --test web-studio/tests/engine.test.mjs

@@ -1,0 +1,27 @@
+# Dark Studio Mode (Primary)
+#ECEFF2 #111315 dark-primary-on-canvas
+#ECEFF2 #181B1F dark-primary-on-panel
+#ECEFF2 #21252B dark-primary-on-raised
+#A6B0BC #181B1F dark-secondary-on-panel
+#8E99A7 #111315 dark-muted-on-canvas
+#8E99A7 #181B1F dark-muted-on-panel
+#111315 #E58B47 dark-on-accent-primary
+#E58B47 #181B1F dark-accent-on-panel
+#E58B47 #2E2016 dark-accent-on-accent-surface
+#4BB582 #181B1F dark-ok-on-panel
+#DBA13B #181B1F dark-warn-on-panel
+#EC7676 #181B1F dark-danger-on-panel
+
+# Light Studio Mode
+#16191D #F4F5F6 light-primary-on-canvas
+#16191D #FFFFFF light-primary-on-panel
+#16191D #EAECEF light-primary-on-raised
+#4B5460 #FFFFFF light-secondary-on-panel
+#586270 #F4F5F6 light-muted-on-canvas
+#586270 #FFFFFF light-muted-on-panel
+#FFFFFF #A94E12 light-on-accent-primary
+#A94E12 #FFFFFF light-accent-on-panel
+#A94E12 #F8ECE3 light-accent-on-accent-surface
+#1E6B45 #FFFFFF light-ok-on-panel
+#8B5E0B #FFFFFF light-warn-on-panel
+#B3261E #FFFFFF light-danger-on-panel

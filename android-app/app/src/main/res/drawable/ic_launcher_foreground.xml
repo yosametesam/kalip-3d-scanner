@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#111315"
+        android:pathData="M0,0h108v108h-108z" />
+    <!-- Isometric calibration cube with warm copper scan plane -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#ECEFF2"
+        android:strokeWidth="3.2"
+        android:strokeLineJoin="round"
+        android:pathData="M54,24 L78,38 L78,66 L54,80 L30,66 L30,38 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#8E99A7"
+        android:strokeWidth="2.2"
+        android:pathData="M30,38 L54,52 L78,38 M54,52 L54,80" />
+    <path
+        android:fillColor="#E58B47"
+        android:pathData="M24,52 L84,52 L84,55.5 L24,55.5 Z" />
+</vector>

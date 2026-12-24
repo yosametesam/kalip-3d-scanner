@@ -1,0 +1,29 @@
+{
+  "surface": {
+    "canvas":   { "$value": "#111315", "$type": "color" },
+    "panel":    { "$value": "#181B1F", "$type": "color" },
+    "raised":   { "$value": "#21252B", "$type": "color" },
+    "accent":   { "$value": "#2E2016", "$type": "color" },
+    "viewport": { "$value": "#0D0F12", "$type": "color" }
+  },
+  "border": {
+    "hairline": { "$value": "#2E343D", "$type": "color" },
+    "strong":   { "$value": "#434C58", "$type": "color" }
+  },
+  "text": {
+    "primary":   { "$value": "#ECEFF2", "$type": "color" },
+    "secondary": { "$value": "#A6B0BC", "$type": "color" },
+    "muted":     { "$value": "#8E99A7", "$type": "color" },
+    "onAccent":  { "$value": "#111315", "$type": "color" }
+  },
+  "action": {
+    "primary":      { "$value": "#E58B47", "$type": "color" },
+    "primaryHover": { "$value": "#EE9A59", "$type": "color" },
+    "focus":        { "$value": "#E58B47", "$type": "color" }
+  },
+  "status": {
+    "ok":     { "$value": "#4BB582", "$type": "color" },
+    "warn":   { "$value": "#DBA13B", "$type": "color" },
+    "danger": { "$value": "#EC7676", "$type": "color" }
+  }
+}

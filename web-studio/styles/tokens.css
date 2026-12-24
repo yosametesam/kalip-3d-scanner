@@ -1,0 +1,88 @@
+/* Kalip 3D — Generated from tokens/*.json (W3C DTCG 2025.10) */
+/* critique: optical metrology slate + copper accent; zero pure black/white, verified WCAG 2.2 AA */
+
+:root {
+  color-scheme: dark light;
+
+  /* Primitives: typography, spacing, radii, Emil Kowalski motion curves */
+  --font-sans: "IBM Plex Sans", "Roboto", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", "Roboto Mono", ui-monospace, SFMono-Regular, monospace;
+  --spacing-1: 4px;
+  --spacing-2: 8px;
+  --spacing-3: 12px;
+  --spacing-4: 16px;
+  --spacing-5: 20px;
+  --spacing-6: 24px;
+  --spacing-8: 32px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-sheet: 24px;
+  --motion-easeOut: cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-easeInOut: cubic-bezier(0.77, 0, 0.175, 1);
+  --motion-durationFast: 140ms;
+  --motion-durationMedium: 220ms;
+  --motion-durationSheet: 300ms;
+
+  /* Dark Studio Mode (Default for optical depth scanning) */
+  --surface-canvas: #111315;
+  --surface-panel: #181B1F;
+  --surface-raised: #21252B;
+  --surface-accent: #2E2016;
+  --surface-viewport: #0D0F12;
+  --border-hairline: #2E343D;
+  --border-strong: #434C58;
+  --text-primary: #ECEFF2;
+  --text-secondary: #A6B0BC;
+  --text-muted: #8E99A7;
+  --text-onAccent: #111315;
+  --action-primary: #E58B47;
+  --action-primaryHover: #EE9A59;
+  --action-focus: #E58B47;
+  --status-ok: #4BB582;
+  --status-warn: #DBA13B;
+  --status-danger: #EC7676;
+}
+
+[data-mode="light"] {
+  color-scheme: light;
+  --surface-canvas: #F4F5F6;
+  --surface-panel: #FFFFFF;
+  --surface-raised: #EAECEF;
+  --surface-accent: #F8ECE3;
+  --surface-viewport: #14171B;
+  --border-hairline: #D5D9DF;
+  --border-strong: #B3BBC5;
+  --text-primary: #16191D;
+  --text-secondary: #4B5460;
+  --text-muted: #586270;
+  --text-onAccent: #FFFFFF;
+  --action-primary: #A94E12;
+  --action-primaryHover: #8F400D;
+  --action-focus: #A94E12;
+  --status-ok: #1E6B45;
+  --status-warn: #8B5E0B;
+  --status-danger: #B3261E;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-mode]) {
+    --surface-canvas: #F4F5F6;
+    --surface-panel: #FFFFFF;
+    --surface-raised: #EAECEF;
+    --surface-accent: #F8ECE3;
+    --surface-viewport: #14171B;
+    --border-hairline: #D5D9DF;
+    --border-strong: #B3BBC5;
+    --text-primary: #16191D;
+    --text-secondary: #4B5460;
+    --text-muted: #586270;
+    --text-onAccent: #FFFFFF;
+    --action-primary: #A94E12;
+    --action-primaryHover: #8F400D;
+    --action-focus: #A94E12;
+    --status-ok: #1E6B45;
+    --status-warn: #8B5E0B;
+    --status-danger: #B3261E;
+  }
+}
